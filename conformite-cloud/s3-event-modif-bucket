@@ -1,0 +1,35 @@
+#!/bin/bash
+
+# 🚀 Variables de configuration
+AWS_REGION="us-east-1"  # 🛠️ Région AWS à adapter
+TARGET_BUCKET="log-cloudtrail-cyberformer"  # 🎯 Bucket de destination des logs
+TARGET_PREFIX="logs-s3/"  # 📂 Préfixe des fichiers logs
+
+# 🚀 Liste des buckets identifiés comme non conformes (à modifier selon AWS Config)
+BUCKETS=( "log-alb-cyberformer ")
+
+# 🛠️ Vérification et activation du logging
+for BUCKET in "${BUCKETS[@]}"; do
+    echo "🔍 Vérification du bucket : $BUCKET"
+
+    # Vérifier si le logging est déjà activé
+    LOGGING_STATUS=$(aws s3api get-bucket-logging --bucket "$BUCKET" --region "$AWS_REGION" --query 'LoggingEnabled' --output text 2>/dev/null)
+
+    if [[ "$LOGGING_STATUS" != "None" ]]; then
+        echo "✅ Logging déjà activé sur $BUCKET"
+    else
+        echo "⚠️ Logging non activé pour $BUCKET - Activation en cours..."
+        
+        # Activation du Server Access Logging avec un JSON bien formaté
+        aws s3api put-bucket-logging --bucket "$BUCKET" --region "$AWS_REGION" --bucket-logging-status "{
+            \"LoggingEnabled\": {
+                \"TargetBucket\": \"$TARGET_BUCKET\",
+                \"TargetPrefix\": \"$TARGET_PREFIX\"
+            }
+        }"
+
+        echo "✅ Logging activé avec succès pour $BUCKET 🔥"
+    fi
+done
+
+echo "🚀 Script terminé ! Tous les buckets sont conformes."

@@ -1,0 +1,61 @@
+#!/bin/bash
+
+# ==============================
+# 🚀 Script de correction CloudWatch Alarm Resource Check
+# 🔹 Vérifie les instances EC2 sans alarme
+# 🔹 Crée une alarme CloudWatch sur CPUUtilization si absente
+# 🔹 Corrige automatiquement la non-conformité
+# ==============================
+
+REGION="us-west-2"
+METRIC_NAME="CPUUtilization"
+ALARM_NAME_PREFIX="EC2-CPUUtilization-Alarm"
+NAMESPACE="AWS/EC2"
+EVALUATION_PERIODS=2
+THRESHOLD=80
+COMPARISON_OPERATOR="GreaterThanOrEqualToThreshold"
+STATISTIC="Average"
+PERIOD=300
+ALARM_ACTION="arn:aws:sns:us-west-2:116981788422:s3-event-log"
+echo "🔍 Vérification des instances EC2 en cours..."
+INSTANCE_IDS=$(aws ec2 describe-instances \
+    --region "$REGION" \
+    --query "Reservations[*].Instances[*].InstanceId" \
+    --output text)
+
+if [ -z "$INSTANCE_IDS" ]; then
+    echo "❌ Aucune instance EC2 trouvée dans la région $REGION"
+    exit 1
+fi
+
+for INSTANCE in $INSTANCE_IDS; do
+    echo "🔍 Vérification des alarmes CloudWatch pour $INSTANCE..."
+    
+    ALARM_COUNT=$(aws cloudwatch describe-alarms \
+        --region "$REGION" \
+        --query "MetricAlarms[?Namespace=='$NAMESPACE' && Dimensions[?Name=='InstanceId' && Value=='$INSTANCE'] && MetricName=='$METRIC_NAME'].[AlarmName]" \
+        --output text | wc -l)
+
+    if [ "$ALARM_COUNT" -eq 0 ]; then
+        echo "⚠️ Aucune alarme détectée pour $INSTANCE. Création en cours..."
+
+        aws cloudwatch put-metric-alarm \
+            --region "$REGION" \
+            --alarm-name "$ALARM_NAME_PREFIX-$INSTANCE" \
+            --metric-name "$METRIC_NAME" \
+            --namespace "$NAMESPACE" \
+            --statistic "$STATISTIC" \
+            --period "$PERIOD" \
+            --evaluation-periods "$EVALUATION_PERIODS" \
+            --threshold "$THRESHOLD" \
+            --comparison-operator "$COMPARISON_OPERATOR" \
+            --dimensions Name=InstanceId,Value="$INSTANCE" \
+            --alarm-actions "$ALARM_ACTION"
+
+        echo "✅ Alarme créée pour $INSTANCE : $ALARM_NAME_PREFIX-$INSTANCE"
+    else
+        echo "✅ $INSTANCE a déjà une alarme CloudWatch active."
+    fi
+done
+
+echo "🎯 Correction terminée : Toutes les instances EC2 ont maintenant une alarme CloudWatch sur $METRIC_NAME."

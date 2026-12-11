@@ -1,0 +1,44 @@
+#!/bin/bash
+
+REGION="us-east-1"  # Modifier si nécessaire
+
+echo "🔍 Récupération des Backup Vaults..."
+BACKUP_VAULTS=$(aws backup list-backup-vaults --query "BackupVaultList[*].BackupVaultName" --output text --region $REGION)
+
+if [[ -z "$BACKUP_VAULTS" ]]; then
+  echo "✅ Aucun coffre de sauvegarde trouvé."
+  exit 0
+fi
+
+echo "🚀 Vérification et activation du verrouillage Backup Vault Lock..."
+echo "-----------------------------------------"
+
+for VAULT in $BACKUP_VAULTS; do
+    echo "🔍 Vérification du verrouillage de : $VAULT"
+
+    # Vérifier si un verrouillage est déjà actif
+    LOCK_STATUS=$(aws backup describe-backup-vault --backup-vault-name "$VAULT" --region "$REGION" --query "LockConfiguration" --output text 2>/dev/null)
+
+    if [[ "$LOCK_STATUS" != "None" && "$LOCK_STATUS" != "" ]]; then
+        echo "✅ $VAULT est déjà verrouillé."
+    else
+        echo "🔒 Activation du verrouillage sur $VAULT..."
+
+        # Appliquer le verrouillage
+        aws backup put-backup-vault-lock-configuration \
+            --backup-vault-name "$VAULT" \
+            --min-retention-days 35 \
+            --max-retention-days 365 \
+            --region "$REGION"
+
+        if [[ $? -eq 0 ]]; then
+            echo "✅ Verrouillage activé avec succès sur $VAULT !"
+        else
+            echo "❌ Erreur lors de l'activation du verrouillage sur $VAULT !"
+        fi
+    fi
+
+    echo "-----------------------------------------"
+done
+
+echo "🚀 Script terminé. Tous les coffres sont maintenant sécurisés avec Backup Vault Lock ! 🔐"

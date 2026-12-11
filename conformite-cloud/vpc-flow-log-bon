@@ -1,0 +1,139 @@
+#!/bin/bash
+
+# Définition des variables
+REGION="us-east-1"
+LOG_GROUP_NAME="VPCFlowLogsGroup"
+ROLE_NAME="VPCFlowLogsRole"
+ROLE_POLICY_NAME="VPCFlowLogsPolicy"
+AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query "Account" --output text)
+
+# Détection automatique du VPC par défaut
+echo "🔍 Recherche du VPC par défaut..."
+VPC_ID=$(aws ec2 describe-vpcs --filters "Name=is-default,Values=true" --query "Vpcs[0].VpcId" --output text --region "$REGION")
+
+if [[ "$VPC_ID" == "None" ]]; then
+    echo "❌ Aucun VPC par défaut trouvé !"
+    exit 1
+fi
+echo "✅ VPC détecté : $VPC_ID"
+
+# Création du CloudWatch Log Group si non existant
+if ! aws logs describe-log-groups --log-group-name-prefix "$LOG_GROUP_NAME" --region "$REGION" | grep -q "$LOG_GROUP_NAME"; then
+    echo "📌 Création du Log Group: $LOG_GROUP_NAME..."
+    aws logs create-log-group --log-group-name "$LOG_GROUP_NAME" --region "$REGION"
+else
+    echo "✅ Log Group déjà existant: $LOG_GROUP_NAME"
+fi
+
+# Appliquer une rétention de 365 jours sur le Log Group
+echo "📌 Application de la rétention de 365 jours sur $LOG_GROUP_NAME..."
+aws logs put-retention-policy --log-group-name "$LOG_GROUP_NAME" --retention-in-days 365 --region "$REGION"
+
+# Création de la clé KMS pour chiffrer les logs
+echo "🔐 Création d'une clé KMS pour chiffrer les logs..."
+KMS_KEY_ID=$(aws kms create-key --query "KeyMetadata.KeyId" --output text --region "$REGION")
+
+# Nommer l'alias de la clé
+KMS_ALIAS="alias/VPCFlowLogsKMS"
+aws kms create-alias --alias-name "$KMS_ALIAS" --target-key-id "$KMS_KEY_ID" --region "$REGION"
+
+echo "✅ Clé KMS créée avec l'ID: $KMS_KEY_ID"
+
+# Appliquer la politique de clé KMS correcte
+KMS_POLICY=$(cat <<EOF
+{
+    "Version": "2012-10-17",
+    "Id": "CloudWatchLogsKMSPolicy",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Principal": {
+                "Service": "logs.$REGION.amazonaws.com"
+            },
+            "Action": [
+                "kms:Encrypt",
+                "kms:Decrypt",
+                "kms:GenerateDataKey",
+                "kms:DescribeKey"
+            ],
+            "Resource": "*"
+        },
+        {
+            "Effect": "Allow",
+            "Principal": {
+                "AWS": "arn:aws:iam::$AWS_ACCOUNT_ID:root"
+            },
+            "Action": "kms:*",
+            "Resource": "*"
+        }
+    ]
+}
+EOF
+)
+aws kms put-key-policy --key-id "$KMS_KEY_ID" --policy "$KMS_POLICY" --region "$REGION"
+
+echo "✅ Politique de chiffrement appliquée à la clé KMS"
+
+# Vérifier si le rôle IAM existe, sinon le créer
+if ! aws iam get-role --role-name "$ROLE_NAME" 2>/dev/null; then
+    echo "📌 Création du rôle IAM: $ROLE_NAME..."
+    aws iam create-role --role-name "$ROLE_NAME" \
+        --assume-role-policy-document '{
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": {
+                        "Service": "vpc-flow-logs.amazonaws.com"
+                    },
+                    "Action": "sts:AssumeRole"
+                }
+            ]
+        }'
+
+    # Attacher la politique pour autoriser l'écriture des logs
+    aws iam put-role-policy --role-name "$ROLE_NAME" --policy-name "$ROLE_POLICY_NAME" --policy-document '{
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                ],
+                "Resource": "arn:aws:logs:'"$REGION"':*:log-group:'"$LOG_GROUP_NAME"':*"
+            }
+        ]
+    }'
+    echo "✅ Rôle IAM et Policy attachés."
+else
+    echo "✅ Le rôle IAM $ROLE_NAME existe déjà."
+fi
+
+# Obtenir l'ARN du rôle IAM
+ROLE_ARN=$(aws iam get-role --role-name "$ROLE_NAME" --query "Role.Arn" --output text)
+
+# Vérifier si Flow Logs est déjà activé
+if aws ec2 describe-flow-logs --filter "Name=resource-id,Values=$VPC_ID" --region "$REGION" | grep -q "$VPC_ID"; then
+    echo "✅ Flow Logs déjà activé sur le VPC: $VPC_ID"
+else
+    echo "📌 Activation des VPC Flow Logs..."
+    aws ec2 create-flow-logs --resource-type VPC --resource-ids "$VPC_ID" \
+        --traffic-type ALL --log-destination-type cloud-watch-logs \
+        --log-group-name "$LOG_GROUP_NAME" --deliver-logs-permission-arn "$ROLE_ARN" --region "$REGION"
+    echo "✅ VPC Flow Logs activé avec succès !"
+fi
+
+# Attente pour s'assurer que les logs commencent à apparaître
+echo "⏳ Vérification de la réception des logs dans CloudWatch..."
+sleep 60  # Attente de 60 secondes pour laisser AWS enregistrer les logs
+
+# Vérification de la présence des logs dans CloudWatch
+LOG_EVENTS=$(aws logs describe-log-streams --log-group-name "$LOG_GROUP_NAME" --region "$REGION" --query "logStreams[*].logStreamName" --output text)
+
+if [[ -n "$LOG_EVENTS" ]]; then
+    echo "✅ Logs détectés ! Voici un extrait :"
+    aws logs get-log-events --log-group-name "$LOG_GROUP_NAME" --log-stream-name "$LOG_EVENTS" --region "$REGION" --limit 5
+else
+    echo "❌ Aucun log reçu pour le moment. Attendez quelques minutes et vérifiez à nouveau."
+fi

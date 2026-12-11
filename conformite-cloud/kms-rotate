@@ -1,0 +1,28 @@
+#!/bin/bash
+
+# Récupérer la liste des clés KMS
+keys=$(aws kms list-keys --query "Keys[*].KeyId" --output text)
+
+# Vérifier et activer la rotation automatique pour chaque clé
+for key in $keys; do
+    rotation_status=$(aws kms get-key-rotation-status --key-id "$key" --query "KeyRotationEnabled" --output text 2>/dev/null)
+    
+    if [[ "$rotation_status" == "False" ]]; then
+        echo "🔄 Activation de la rotation automatique pour la clé : $key ..."
+        aws kms enable-key-rotation --key-id "$key"
+        
+        # Vérification après activation
+        new_status=$(aws kms get-key-rotation-status --key-id "$key" --query "KeyRotationEnabled" --output text 2>/dev/null)
+        if [[ "$new_status" == "True" ]]; then
+            echo "✅ Rotation activée avec succès pour la clé : $key"
+        else
+            echo "⚠️ Échec de l'activation pour la clé : $key"
+        fi
+    elif [[ "$rotation_status" == "True" ]]; then
+        echo "✅ Clé déjà conforme : $key (rotation activée)"
+    else
+        echo "⚠️ Impossible de vérifier la rotation pour la clé : $key (permissions manquantes ?)"
+    fi
+done
+
+echo "🎯 Vérification terminée !"

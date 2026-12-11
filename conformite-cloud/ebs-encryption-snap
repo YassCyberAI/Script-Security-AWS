@@ -1,0 +1,44 @@
+#!/bin/bash
+
+# 📌 Configuration
+REGION="us-east-1"  # Modifiable
+KMS_KEY_ALIAS="alias/my-default-key"  # Modifie si tu veux une autre clé KMS
+
+# 📌 Vérification des paramètres
+if [ -z "$1" ]; then
+    echo "❌ Erreur : Veuillez fournir l'ID du volume EBS en argument."
+    echo "👉 Usage : $0 <volume-id>"
+    exit 1
+fi
+
+VOLUME_ID=$1
+
+# 🔍 Récupération ou création de la clé KMS
+KMS_KEY_ID=$(aws kms list-aliases --region "$REGION" --query "Aliases[?AliasName=='$KMS_KEY_ALIAS'].TargetKeyId" --output text)
+
+if [ "$KMS_KEY_ID" == "None" ]; then
+    echo "🛠 Création d'une nouvelle clé KMS..."
+    KMS_KEY_ID=$(aws kms create-key --region "$REGION" --query "KeyMetadata.KeyId" --output text)
+    aws kms create-alias --alias-name "$KMS_KEY_ALIAS" --target-key-id "$KMS_KEY_ID" --region "$REGION"
+fi
+
+echo "✅ Utilisation de la clé KMS : $KMS_KEY_ID"
+
+# 📸 Création d'un snapshot du volume
+echo "📸 Création d'un snapshot du volume : $VOLUME_ID"
+SNAPSHOT_ID=$(aws ec2 create-snapshot --region "$REGION" --volume-id "$VOLUME_ID" --description "Snapshot temporaire pour chiffrement" --query "SnapshotId" --output text)
+aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "$SNAPSHOT_ID"
+echo "✅ Snapshot créé : $SNAPSHOT_ID"
+
+# 🔒 Copie du snapshot pour activer le chiffrement
+echo "🔒 Chiffrement du snapshot..."
+ENCRYPTED_SNAPSHOT_ID=$(aws ec2 copy-snapshot --region "$REGION" --source-region "$REGION" --source-snapshot-id "$SNAPSHOT_ID" --encrypted --kms-key-id "$KMS_KEY_ID" --query "SnapshotId" --output text)
+aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "$ENCRYPTED_SNAPSHOT_ID"
+echo "✅ Snapshot chiffré créé : $ENCRYPTED_SNAPSHOT_ID"
+
+# 🗑 Suppression du snapshot non chiffré
+echo "🗑 Suppression du snapshot non chiffré : $SNAPSHOT_ID"
+aws ec2 delete-snapshot --region "$REGION" --snapshot-id "$SNAPSHOT_ID"
+echo "✅ Ancien snapshot supprimé."
+
+echo "🎉 Snapshot chiffré disponible : $ENCRYPTED_SNAPSHOT_ID"

@@ -1,0 +1,9 @@
+﻿.env
+*.pem
+*.key
+credentials
+.aws/
+*.tfstate
+*.tfstate.*
+.terraform/
+__pycache__/

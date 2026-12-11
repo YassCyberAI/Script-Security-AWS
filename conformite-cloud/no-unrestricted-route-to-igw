@@ -1,0 +1,62 @@
+#!/bin/bash
+
+# Définition des variables
+REGION="us-east-1"
+ROUTE_TABLE_ID="rtb-0421fd3780c290e81"  # ID de la Route Table non conforme
+
+echo "🔍 Vérification de la configuration actuelle..."
+aws ec2 describe-route-tables --route-table-ids "$ROUTE_TABLE_ID" --region "$REGION"
+
+# Vérifier si la route vers l'Internet Gateway existe
+IGW_ROUTE=$(aws ec2 describe-route-tables --route-table-ids "$ROUTE_TABLE_ID" --region "$REGION" \
+  --query "RouteTables[0].Routes[?DestinationCidrBlock=='0.0.0.0/0'].GatewayId" --output text)
+
+if [[ -z "$IGW_ROUTE" ]]; then
+  echo "✅ Aucun accès direct à Internet Gateway détecté, aucune action requise."
+  exit 0
+fi
+
+echo "⚠️ Route non conforme détectée vers IGW: $IGW_ROUTE"
+
+# Vérifier s'il existe déjà un NAT Gateway
+echo "🔍 Vérification de l'existence d'un NAT Gateway..."
+NAT_GATEWAY_ID=$(aws ec2 describe-nat-gateways --region "$REGION" --query "NatGateways[?State=='available'].NatGatewayId" --output text)
+
+if [[ -z "$NAT_GATEWAY_ID" ]]; then
+  echo "❌ Aucun NAT Gateway trouvé. Veux-tu en créer un ? (oui/non)"
+  read -r REPLY
+  if [[ "$REPLY" != "oui" ]]; then
+    echo "🚨 Aucun NAT Gateway disponible, impossible de corriger automatiquement."
+    exit 1
+  fi
+
+  # Récupérer l'ID d'un sous-réseau public et une IP Elastic
+  SUBNET_ID=$(aws ec2 describe-subnets --filters "Name=map-public-ip-on-launch,Values=true" --region "$REGION" --query "Subnets[0].SubnetId" --output text)
+  EIP_ALLOCATION_ID=$(aws ec2 allocate-address --domain vpc --region "$REGION" --query "AllocationId" --output text)
+
+  # Création du NAT Gateway
+  NAT_GATEWAY_ID=$(aws ec2 create-nat-gateway --subnet-id "$SUBNET_ID" --allocation-id "$EIP_ALLOCATION_ID" --region "$REGION" --query "NatGateway.NatGatewayId" --output text)
+
+  echo "⏳ Attente de l'activation du NAT Gateway..."
+  sleep 30  # Temps d'activation du NAT Gateway
+
+  echo "✅ NAT Gateway créé : $NAT_GATEWAY_ID"
+else
+  echo "✅ NAT Gateway existant détecté : $NAT_GATEWAY_ID"
+fi
+
+# Supprimer la route problématique
+echo "🗑 Suppression de la route non conforme vers l'IGW..."
+aws ec2 delete-route --route-table-id "$ROUTE_TABLE_ID" --destination-cidr-block "0.0.0.0/0" --region "$REGION"
+
+# Ajouter une nouvelle route via NAT Gateway
+echo "🚀 Ajout d'une route conforme via le NAT Gateway..."
+aws ec2 create-route --route-table-id "$ROUTE_TABLE_ID" --destination-cidr-block "0.0.0.0/0" --nat-gateway-id "$NAT_GATEWAY_ID" --region "$REGION"
+
+echo "✅ Route corrigée avec succès !"
+
+# Forcer l'évaluation AWS Config pour vérifier la conformité
+echo "🔄 Vérification de la conformité AWS Config..."
+aws configservice start-config-rules-evaluation --config-rule-names "ec2:no-unrestricted-route-to-igw-conformance-pack-far059wlw" --region "$REGION"
+
+echo "✅ Compliance check lancé ! Vérifie dans AWS Config après quelques minutes."

@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""
+Script AWS Boto3 pour créer une rubrique SNS avec un abonnement et un chiffrement KMS.
+
+🎯 **Objectif :**
+    ✅ Crée une rubrique (Topic) Amazon SNS avec chiffrement KMS.
+    ✅ Vérifie si une clé KMS existe, sinon la crée.
+    ✅ Associe l'adresse email spécifiée à la rubrique via un abonnement.
+
+📌 **Pré-requis :**
+    - AWS CLI configuré : `aws configure`
+    - Permissions IAM nécessaires : `sns:CreateTopic`, `sns:Subscribe`, `sns:SetTopicAttributes`, `kms:CreateKey`
+
+👨💻 Auteur : DevSecOps Ninja 🦾
+"""
+
+import boto3
+import json
+from botocore.exceptions import ClientError
+
+# 🔧 Variables globales
+ZONE = "us-east-1"  # Modifier selon la région AWS
+NAME_RUBRIQUE = "log-event-s3"  # Nom de la rubrique SNS
+EMAIL = "boutlija_yassine@live.fr"  # Adresse email à abonner
+KMS_ALIAS_NAME = "alias/key-sns-s3"  # Nom de l'alias de la clé KMS
+
+# Initialisation des clients AWS
+sns_client = boto3.client("sns", region_name=ZONE)
+kms_client = boto3.client("kms", region_name=ZONE)
+
+def get_or_create_kms_key():
+    """Vérifie si une clé KMS existe, sinon la crée."""
+    response = kms_client.list_aliases()
+    for alias in response["Aliases"]:
+        if alias["AliasName"] == KMS_ALIAS_NAME:
+            return alias["TargetKeyId"]
+    
+    # Création d'une nouvelle clé KMS
+    key = kms_client.create_key(
+        Description="Clé KMS pour le chiffrement des messages SNS",
+        KeyUsage='ENCRYPT_DECRYPT',
+        CustomerMasterKeySpec='SYMMETRIC_DEFAULT'
+    )
+    key_id = key['KeyMetadata']['KeyId']
+    
+    # Création de l'alias
+    kms_client.create_alias(AliasName=KMS_ALIAS_NAME, TargetKeyId=key_id)
+    return key_id
+
+def create_sns_topic(kms_key_id):
+    """Crée une rubrique SNS avec chiffrement KMS."""
+    try:
+        print(f"📢 Création de la rubrique SNS {NAME_RUBRIQUE}...")
+        response = sns_client.create_topic(Name=NAME_RUBRIQUE, Attributes={"KmsMasterKeyId": kms_key_id})
+        topic_arn = response['TopicArn']
+        print(f"✅ Rubrique SNS créée avec succès : {topic_arn}")
+        return topic_arn
+    except ClientError as e:
+        print(f"❌ Erreur lors de la création de la rubrique SNS : {e}")
+        return None
+
+def subscribe_email_to_topic(topic_arn):
+    """Abonne une adresse email à la rubrique SNS."""
+    try:
+        print(f"📧 Abonnement de {EMAIL} à la rubrique {NAME_RUBRIQUE}...")
+        sns_client.subscribe(TopicArn=topic_arn, Protocol="email", Endpoint=EMAIL)
+        print(f"✅ Email {EMAIL} abonné avec succès.")
+    except ClientError as e:
+        print(f"❌ Erreur lors de l'abonnement de l'email : {e}")
+
+def main():
+    print("🚀 Création de la rubrique SNS sécurisée avec chiffrement KMS...")
+    kms_key_id = get_or_create_kms_key()
+    topic_arn = create_sns_topic(kms_key_id)
+    if topic_arn:
+        subscribe_email_to_topic(topic_arn)
+    print("🎉 Rubrique SNS configurée avec succès !")
+
+if __name__ == "__main__":
+    main()

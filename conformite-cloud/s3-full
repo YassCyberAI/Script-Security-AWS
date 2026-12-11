@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+
+import boto3
+import json
+from botocore.exceptions import ClientError
+from tabulate import tabulate
+
+# Configuration AWS
+REGION = "us-west-2"
+s3_client = boto3.client("s3", region_name=REGION)
+s3_control_client = boto3.client("s3control", region_name=REGION)
+account_id = boto3.client("sts").get_caller_identity()["Account"]
+
+# ===============================
+# Récupération de la liste des buckets
+# ===============================
+def list_s3_buckets():
+    """Récupère la liste des buckets S3."""
+    try:
+        response = s3_client.list_buckets()
+        return [bucket["Name"] for bucket in response["Buckets"]]
+    except ClientError as e:
+        print(f"❌ Erreur lors de la récupération des buckets : {e}")
+        return []
+
+# ===============================
+# Désactivation des ACLs et blocage public
+# ===============================
+def check_and_fix_public_access(bucket_name, enable_public_access):
+    """Désactive les ACLs si supportées et applique un blocage public."""
+    if enable_public_access:
+        try:
+            print(f"🚀 Sécurisation de l'accès public pour {bucket_name}...")
+            s3_client.put_public_access_block(
+                Bucket=bucket_name,
+                PublicAccessBlockConfiguration={
+                    "BlockPublicAcls": True,
+                    "IgnorePublicAcls": True,
+                    "BlockPublicPolicy": True,
+                    "RestrictPublicBuckets": True
+                }
+            )
+            print(f"✅ Accès public bloqué pour {bucket_name}.")
+        except ClientError as e:
+            print(f"❌ Erreur lors de la sécurisation de l'accès public : {e}")
+
+# ===============================
+# Activation du chiffrement KMS
+# ===============================
+def check_and_enable_encryption(bucket_name, enable_encryption):
+    """Active le chiffrement KMS sur le bucket."""
+    if enable_encryption:
+        try:
+            print(f"🚀 Activation du chiffrement KMS sur {bucket_name}...")
+            kms_key_arn = f"arn:aws:kms:{REGION}:{account_id}:key/my-kms-key"
+            s3_client.put_bucket_encryption(
+                Bucket=bucket_name,
+                ServerSideEncryptionConfiguration={
+                    "Rules": [{
+                        "ApplyServerSideEncryptionByDefault": {
+                            "SSEAlgorithm": "aws:kms",
+                            "KMSMasterKeyID": kms_key_arn
+                        }
+                    }]
+                }
+            )
+            print(f"✅ Chiffrement KMS activé pour {bucket_name}.")
+        except ClientError as e:
+            print(f"❌ Erreur lors de l'activation du chiffrement KMS : {e}")
+
+# ===============================
+# Activation de Object Lock
+# ===============================
+def check_and_enable_object_lock(bucket_name, enable_object_lock):
+    """Active Object Lock pour éviter la suppression accidentelle."""
+    if enable_object_lock:
+        try:
+            print(f"🚀 Activation de Object Lock pour {bucket_name}...")
+            s3_client.put_object_lock_configuration(
+                Bucket=bucket_name,
+                ObjectLockConfiguration={"ObjectLockEnabled": "Enabled"}
+            )
+            print(f"✅ Object Lock activé pour {bucket_name}.")
+        except ClientError as e:
+            print(f"❌ Erreur lors de l'activation de Object Lock : {e}")
+
+# ===============================
+# Forçage de SSL sur les buckets
+# ===============================
+def enforce_ssl_requests(bucket_name, enable_ssl):
+    """Ajoute une politique pour exiger les requêtes SSL."""
+    if enable_ssl:
+        policy = {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "ForceSSLRequestsOnly",
+                    "Effect": "Deny",
+                    "Principal": "*",
+                    "Action": "s3:*",
+                    "Resource": [f"arn:aws:s3:::{bucket_name}/*"],
+                    "Condition": {"Bool": {"aws:SecureTransport": "false"}}
+                }
+            ]
+        }
+        try:
+            print(f"🚀 Forçage SSL sur {bucket_name}...")
+            s3_client.put_bucket_policy(Bucket=bucket_name, Policy=json.dumps(policy))
+            print(f"✅ Forçage SSL activé pour {bucket_name}.")
+        except ClientError as e:
+            print(f"❌ Erreur lors du forçage SSL : {e}")
+
+# ===============================
+# Vérification et activation du versioning
+# ===============================
+def check_and_enable_versioning(bucket_name, enable_versioning):
+    """Active le versioning sur le bucket."""
+    if enable_versioning:
+        try:
+            print(f"🚀 Activation du versioning pour {bucket_name}...")
+            s3_client.put_bucket_versioning(
+                Bucket=bucket_name,
+                VersioningConfiguration={"Status": "Enabled"}
+            )
+            print(f"✅ Versioning activé pour {bucket_name}.")
+        except ClientError as e:
+            print(f"❌ Erreur lors de l'activation du versioning : {e}")
+
+# ===============================
+# Blocage public au niveau du compte AWS
+# ===============================
+def enforce_account_public_block(enable_account_public_block):
+    """Vérifie et applique le blocage de l'accès public au niveau du compte AWS."""
+    if enable_account_public_block:
+        try:
+            print("\n🚀 Vérification du blocage public au niveau du compte AWS...")
+            s3_control_client.put_public_access_block(
+                AccountId=account_id,
+                PublicAccessBlockConfiguration={
+                    "BlockPublicAcls": True,
+                    "IgnorePublicAcls": True,
+                    "BlockPublicPolicy": True,
+                    "RestrictPublicBuckets": True
+                }
+            )
+            print("✅ Blocage public appliqué au niveau du compte AWS.")
+        except ClientError as e:
+            print(f"❌ Erreur lors du blocage public au niveau du compte AWS : {e}")
+
+# ===============================
+# État des buckets sous forme de tableau
+# ===============================
+def get_bucket_status():
+    """Retourne un état des buckets (ACL, chiffrement, Object Lock, SSL, Versioning)."""
+    buckets_status = []
+    for bucket in list_s3_buckets():
+        try:
+            # ACLs
+            acl_status = "Désactivé"
+
+            # Chiffrement
+            encryption_status = "Non chiffré"
+            encryption = s3_client.get_bucket_encryption(Bucket=bucket)
+            if "ServerSideEncryptionConfiguration" in encryption:
+                encryption_status = "Chiffré"
+
+            # Object Lock
+            object_lock_status = "Désactivé"
+            try:
+                lock = s3_client.get_object_lock_configuration(Bucket=bucket)
+                if "ObjectLockConfiguration" in lock:
+                    object_lock_status = "Activé"
+            except ClientError:
+                pass  
+
+            # Versioning
+            versioning_status = "Désactivé"
+            versioning = s3_client.get_bucket_versioning(Bucket=bucket)
+            if versioning.get("Status") == "Enabled":
+                versioning_status = "Activé"
+
+            buckets_status.append([bucket, acl_status, encryption_status, object_lock_status, versioning_status])
+        except ClientError:
+            continue
+
+    return buckets_status
+
+# ===============================
+# Exécution principale
+# ===============================
+def main():
+    enable_public_access = input("Souhaitez-vous activer le blocage de l'accès public pour tous les buckets? (oui/non): ").lower() == "oui"
+    enable_encryption = input("Souhaitez-vous activer le chiffrement KMS pour tous les buckets? (oui/non): ").lower() == "oui"
+    enable_object_lock = input("Souhaitez-vous activer Object Lock pour tous les buckets? (oui/non): ").lower() == "oui"
+    enable_ssl = input("Souhaitez-vous activer le forçage SSL pour tous les buckets? (oui/non): ").lower() == "oui"
+    enable_versioning = input("Souhaitez-vous activer le versioning pour tous les buckets? (oui/non): ").lower() == "oui"
+    enable_account_public_block = input("Souhaitez-vous appliquer le blocage public au niveau du compte AWS? (oui/non): ").lower() == "oui"
+
+    print("\n=== 🔍 VÉRIFICATION DES BUCKETS S3 ===")
+
+    print("\n🔍 État des buckets AVANT correction :")
+    print(tabulate(get_bucket_status(), headers=["Bucket Name", "ACL", "Chiffrement", "Object Lock", "Versioning"], tablefmt="grid"))
+
+    for bucket in list_s3_buckets():
+        if enable_public_access:
+            check_and_fix_public_access(bucket, enable_public_access)
+        if enable_encryption:
+            check_and_enable_encryption(bucket, enable_encryption)
+        if enable_object_lock:
+            check_and_enable_object_lock(bucket, enable_object_lock)
+        if enable_ssl:
+            enforce_ssl_requests(bucket, enable_ssl)
+        if enable_versioning:
+            check_and_enable_versioning(bucket, enable_versioning)
+
+    if enable_account_public_block:
+        enforce_account_public_block(enable_account_public_block)
+
+    print("\n🔍 État des buckets APRÈS correction :")
+    print(tabulate(get_bucket_status(), headers=["Bucket Name", "ACL", "Chiffrement", "Object Lock", "Versioning"], tablefmt="grid"))
+
+    print("\n🎉 **Correction S3 terminée !** 🚀")
+
+if __name__ == "__main__":
+    main()

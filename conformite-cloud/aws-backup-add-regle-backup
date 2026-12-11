@@ -1,0 +1,60 @@
+#!/bin/bash
+
+# Définition correcte du tableau associatif
+declare -A BACKUP_VAULTS
+BACKUP_VAULTS["AutoEC2BackupPlan"]="EC2BackupVault"
+BACKUP_VAULTS["AutoRDSBackupPlan"]="RDSBackupVault"
+BACKUP_VAULTS["AutoEBSBackupPlan"]="EBSBackupVault"
+BACKUP_VAULTS["AutoBackupPlan"]="GeneralBackupVault"
+
+echo "🔍 Vérification et mise à jour des plans de sauvegarde avec le bon Backup Vault..."
+
+# Récupérer la liste des plans de sauvegarde
+for plan_id in $(aws backup list-backup-plans --query "BackupPlansList[*].BackupPlanId" --output text); do
+    plan_name=$(aws backup get-backup-plan --backup-plan-id "$plan_id" --query "BackupPlan.BackupPlanName" --output text)
+
+    if [[ -n "${BACKUP_VAULTS[$plan_name]}" ]]; then
+        VAULT_NAME=${BACKUP_VAULTS[$plan_name]}
+        echo "🔄 Mise à jour du plan : $plan_name ($plan_id) avec le Backup Vault : $VAULT_NAME"
+
+        # Récupérer les règles actuelles
+        rules=$(aws backup get-backup-plan --backup-plan-id "$plan_id" --query "BackupPlan.BackupRules" --output json)
+
+        # Vérifier si les règles existent
+        if [[ -z "$rules" || "$rules" == "null" ]]; then
+            echo "⚠️ Le plan $plan_name ($plan_id) n'a AUCUNE règle. Ajout d'une règle..."
+            
+            aws backup update-backup-plan --backup-plan-id "$plan_id" --backup-plan "{
+                \"BackupPlanName\": \"$plan_name\",
+                \"Rules\": [{
+                    \"RuleName\": \"DailyBackup\",
+                    \"TargetBackupVaultName\": \"$VAULT_NAME\",
+                    \"ScheduleExpression\": \"cron(0 12 * * ? *)\",
+                    \"Lifecycle\": {\"DeleteAfterDays\": 35}
+                }]
+            }"
+
+            if [ $? -eq 0 ]; then
+                echo "✅ Règle ajoutée avec succès au plan : $plan_name ($plan_id)"
+            else
+                echo "❌ Erreur lors de l'ajout de la règle au plan : $plan_name ($plan_id)"
+            fi
+        else
+            echo "✅ Le plan $plan_name ($plan_id) a déjà une règle. Mise à jour du Backup Vault..."
+
+            updated_rules=$(echo "$rules" | jq --arg VAULT "$VAULT_NAME" 'map(.TargetBackupVaultName = $VAULT)')
+
+            aws backup update-backup-plan --backup-plan-id "$plan_id" --backup-plan "{\"BackupPlanName\":\"$plan_name\", \"Rules\": $updated_rules}"
+
+            if [ $? -eq 0 ]; then
+                echo "✅ Backup Vault mis à jour pour le plan : $plan_name ($plan_id)"
+            else
+                echo "❌ Erreur lors de la mise à jour du plan : $plan_name ($plan_id)"
+            fi
+        fi
+    else
+        echo "⚠️ Aucun Backup Vault défini pour le plan : $plan_name ($plan_id). Vérification manuelle requise."
+    fi
+done
+
+echo "🎯 Processus terminé !"

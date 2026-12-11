@@ -1,0 +1,45 @@
+#!/bin/bash
+
+# 📌 Configuration : Région principale
+REGION="us-east-1"
+
+# 🔍 Récupérer toutes les instances RDS dans la région
+echo "🔍 Recherche des instances RDS dans la région : $REGION..."
+RDS_INSTANCES=$(aws rds describe-db-instances --region "$REGION" --query "DBInstances[*].[DBInstanceIdentifier, PubliclyAccessible]" --output text)
+
+if [ -z "$RDS_INSTANCES" ]; then
+    echo "✅ Aucune instance RDS trouvée dans la région $REGION."
+    exit 0
+fi
+
+echo "✅ Instances trouvées :"
+echo "$RDS_INSTANCES"
+
+# 🔄 Vérifier et désactiver l'accès public si nécessaire
+while read -r INSTANCE_ID PUBLIC_ACCESS; do
+    echo "🔍 Instance : $INSTANCE_ID | Accès Public : $PUBLIC_ACCESS"
+    
+    if [ "$PUBLIC_ACCESS" == "True" ]; then
+        echo "🚨 L'instance $INSTANCE_ID est accessible publiquement !"
+        
+        # 🔧 Désactiver l'accès public
+        echo "🔒 Désactivation de l'accès public pour $INSTANCE_ID..."
+        aws rds modify-db-instance --region "$REGION" --db-instance-identifier "$INSTANCE_ID" --no-publicly-accessible --apply-immediately
+        
+        # 🔄 Vérifier l'état après modification
+        echo "⏳ Vérification après modification..."
+        NEW_STATUS=$(aws rds describe-db-instances --region "$REGION" --db-instance-identifier "$INSTANCE_ID" --query "DBInstances[0].PubliclyAccessible" --output text)
+
+        if [ "$NEW_STATUS" == "False" ]; then
+            echo "✅ L'accès public a bien été désactivé pour $INSTANCE_ID."
+        else
+            echo "❌ Échec de la désactivation de l'accès public pour $INSTANCE_ID."
+        fi
+
+    else
+        echo "✅ L'instance $INSTANCE_ID est déjà protégée (pas d'accès public)."
+    fi
+
+done <<< "$RDS_INSTANCES"
+
+echo "🎉 Vérification et remédiation terminées !"
